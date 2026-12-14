@@ -17,6 +17,8 @@ import { wrapKey, unwrapKey } from './master-key.js';
 
 export const MAX_PIN_ATTEMPTS = 5;
 export const PURGE_AFTER_MS = 90 * 24 * 3600 * 1000; // erase 90 days after a terminal state
+export const MAX_TTL_SECONDS = 90 * 24 * 3600;       // longest a key may wait unclaimed
+export const MIN_TOKEN_LENGTH = 16;                  // the link token must be high-entropy
 
 export const State = { SEALED: 'SEALED', OPENED: 'OPENED', ASH: 'ASH' };
 
@@ -62,6 +64,17 @@ export class Escrow {
    * escrow cannot reconstruct either from its own records.
    */
   async #sealImpl({ id, key, token, pin, ttlSeconds, meta = {} }) {
+    // Reject malformed input before anything is stored. Each of these would
+    // otherwise fail open: a missing token or PIN hashes to a fixed, guessable
+    // value, and a non-numeric TTL arms an alarm that never fires, leaving the
+    // key escrowed indefinitely.
+    if (typeof id !== 'string' || id.length === 0) throw new EscrowError('invalid', 400, { field: 'id' });
+    if (!(key instanceof Uint8Array) || key.byteLength !== 32) throw new EscrowError('invalid', 400, { field: 'key' });
+    if (typeof token !== 'string' || token.length < MIN_TOKEN_LENGTH) throw new EscrowError('invalid', 400, { field: 'token' });
+    if (typeof pin !== 'string' || pin.length === 0) throw new EscrowError('invalid', 400, { field: 'pin' });
+    if (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0 || ttlSeconds > MAX_TTL_SECONDS) {
+      throw new EscrowError('invalid', 400, { field: 'ttlSeconds' });
+    }
     if (await this.#read()) throw new EscrowError('exists', 409);
     const record = {
       id,
@@ -94,8 +107,12 @@ export class Escrow {
     if (!s) throw new EscrowError('unknown', 404);
     if (s.status !== State.SEALED) throw new EscrowError('gone', 410, { reason: s.status });
 
-    const tokenOk = timingSafeEqual(await sha256Hex(token), s.token_hash);
-    const pinOk = timingSafeEqual(await sha256Hex(pin + s.id), s.pin_hash);
+    // Non-string credentials can never match; treating them as a failed
+    // attempt keeps the lockout counter honest.
+    const tokenOk = typeof token === 'string'
+      && timingSafeEqual(await sha256Hex(token), s.token_hash);
+    const pinOk = typeof pin === 'string'
+      && timingSafeEqual(await sha256Hex(pin + s.id), s.pin_hash);
 
     if (!tokenOk || !pinOk) {
       s.fail_count += 1;
@@ -109,7 +126,11 @@ export class Escrow {
       });
     }
 
-    const wrapped = s.wrapped_key;
+    // Unwrap BEFORE the burn. The plaintext key exists only in this call's
+    // memory until the write below succeeds, so nothing is released early —
+    // but if unwrapping fails (a wrong or rotated master key) the record stays
+    // SEALED instead of destroying a key that was never handed to anyone.
+    const key = await unwrapKey(s.wrapped_key, this.#masterKeyB64);
     // Destructure the secrets out: they are absent from the object that is
     // about to be written back, so they cease to exist at rest on this write.
     const { wrapped_key, token_hash, pin_hash, ...rest } = s;
@@ -117,7 +138,7 @@ export class Escrow {
     await this.#storage.put('s', rest);
     await this.#storage.setAlarm(this.#now() + PURGE_AFTER_MS);
 
-    return { key: await unwrapKey(wrapped, this.#masterKeyB64), meta: rest.meta };
+    return { key, meta: rest.meta };
   }
 
   /** Destroy the key without releasing it: expiry, sender cancel, or lockout. */

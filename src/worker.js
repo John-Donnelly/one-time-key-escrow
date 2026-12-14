@@ -1,9 +1,12 @@
 // Minimal Cloudflare Workers surface over the escrow.
 //
 // Deliberately small: this repository demonstrates the escrow mechanism, not a
-// product. There is no billing, no accounts, no delivery — a real deployment
-// would add authentication in front of /seal and rate limiting in front of
-// /claim.
+// product. There is no billing, no accounts and no delivery.
+//
+// NOT SAFE TO EXPOSE AS-IS. Every route here is unauthenticated, so anyone who
+// knows a record id can read its status and metadata or burn its key. A real
+// deployment must put sender authentication in front of /seal, /burn and
+// /status, and rate limiting in front of /claim.
 
 import { Escrow, EscrowError } from './escrow.js';
 
@@ -33,18 +36,26 @@ export class EscrowDO {
 
   async fetch(req) {
     const action = new URL(req.url).pathname.slice(1);
+    // A body that is not JSON is the caller's error, not a server fault.
+    const body = async () => {
+      try { return await req.json(); } catch { throw new EscrowError('invalid', 400, { field: 'body' }); }
+    };
     try {
       switch (action) {
         case 'seal': {
-          const { id, key_b64, token, pin, ttl_seconds, meta } = await req.json();
+          const { id, key_b64, token, pin, ttl_seconds, meta } = await body();
+          let key;
+          try { key = Uint8Array.from(atob(key_b64), (c) => c.charCodeAt(0)); } catch {
+            throw new EscrowError('invalid', 400, { field: 'key' });
+          }
           return json(await this.escrow.seal({
             id,
-            key: Uint8Array.from(atob(key_b64), (c) => c.charCodeAt(0)),
+            key,
             token, pin, ttlSeconds: ttl_seconds, meta,
           }));
         }
         case 'claim': {
-          const { token, pin } = await req.json();
+          const { token, pin } = await body();
           const { key, meta } = await this.escrow.claim({ token, pin });
           return json({ key_b64: btoa(String.fromCharCode(...key)), meta });
         }

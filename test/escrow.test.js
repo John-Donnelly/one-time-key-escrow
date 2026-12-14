@@ -1,10 +1,12 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { Escrow, EscrowError, State, MAX_PIN_ATTEMPTS, PURGE_AFTER_MS } from '../src/escrow.js';
+import {
+  Escrow, EscrowError, State, MAX_PIN_ATTEMPTS, PURGE_AFTER_MS, MAX_TTL_SECONDS,
+} from '../src/escrow.js';
 import { generateKey } from '../src/crypto.js';
 import { MemoryStorage } from './memory-storage.js';
 
 const MASTER = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
-const SEAL = { id: 'rec-1', token: 'link-secret', pin: '4821', ttlSeconds: 3600 };
+const SEAL = { id: 'rec-1', token: 'link-secret-0123456789abcdef', pin: '4821', ttlSeconds: 3600 };
 
 let storage; let clock; let escrow;
 
@@ -176,3 +178,47 @@ describe('EscrowError', () => {
     expect([e.code, e.status, e.detail.reason]).toEqual(['gone', 410, 'ASH']);
   });
 });
+
+describe('input validation', () => {
+  const bad = (over) => escrow.seal({ ...SEAL, key: generateKey(), ...over });
+
+  it.each([
+    ['a missing token', { token: undefined }, 'token'],
+    ['a short token', { token: 'short' }, 'token'],
+    ['a missing pin', { pin: undefined }, 'pin'],
+    ['an empty pin', { pin: '' }, 'pin'],
+    ['a missing id', { id: '' }, 'id'],
+    ['a 128-bit key', { key: new Uint8Array(16) }, 'key'],
+    ['a key that is not bytes', { key: 'not-bytes' }, 'key'],
+    ['a missing ttl', { ttlSeconds: undefined }, 'ttlSeconds'],
+    ['a non-numeric ttl', { ttlSeconds: 'soon' }, 'ttlSeconds'],
+    ['a zero ttl', { ttlSeconds: 0 }, 'ttlSeconds'],
+    ['a ttl past the maximum', { ttlSeconds: MAX_TTL_SECONDS + 1 }, 'ttlSeconds'],
+  ])('refuses to seal with %s', async (_name, over, field) => {
+    await expect(bad(over)).rejects.toMatchObject({ code: 'invalid', status: 400, detail: { field } });
+    expect(storage.size).toBe(0);            // nothing was escrowed
+    expect(storage.alarmAt).toBeNull();      // and no alarm was armed
+  });
+
+  it('never matches non-string credentials, and counts them as failures', async () => {
+    await sealKey();
+    for (const creds of [{}, { token: null, pin: null }, { token: 42, pin: SEAL.pin }]) {
+      await expect(escrow.claim(creds)).rejects.toMatchObject({ code: 'denied' });
+    }
+    expect((await escrow.status()).fail_count).toBe(3);
+  });
+});
+
+describe('fail-safe key release', () => {
+  it('keeps the record sealed when the key cannot be unwrapped', async () => {
+    const key = await sealKey();
+    const otherMaster = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+    const broken = new Escrow({ storage, masterKeyB64: otherMaster, now: () => clock });
+    await expect(broken.claim({ token: SEAL.token, pin: SEAL.pin })).rejects.toThrow();
+    // The key was not released, so it must not have been burned either.
+    expect((await escrow.status()).status).toBe(State.SEALED);
+    const { key: got } = await escrow.claim({ token: SEAL.token, pin: SEAL.pin });
+    expect(got).toEqual(key);
+  });
+});
+
