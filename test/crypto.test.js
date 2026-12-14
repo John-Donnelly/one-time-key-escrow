@@ -31,8 +31,13 @@ describe('chunked AES-256-GCM', () => {
   it('round-trips an empty payload', async () => {
     const key = generateKey();
     const sealed = await seal(blobOf(new Uint8Array(0)), key);
-    expect(sealed.size).toBe(FORMAT.HEADER_LEN);
+    expect(sealed.size).toBe(FORMAT.HEADER_LEN + 4 + 16);
     expect((await open(sealed, key)).size).toBe(0);
+  });
+
+  it('authenticates empty files', async () => {
+    const sealed = await seal(blobOf(new Uint8Array(0)), generateKey());
+    await expect(open(sealed, generateKey())).rejects.toThrow();
   });
 
   it('rejects the wrong key', async () => {
@@ -53,6 +58,13 @@ describe('chunked AES-256-GCM', () => {
     const sealed = await seal(blobOf(rand(4096)), key);
     const bytes = new Uint8Array(await sealed.arrayBuffer());
     await expect(open(new Blob([bytes.slice(0, bytes.length - 8)]), key)).rejects.toThrow();
+  });
+
+  it('round-trips an exact chunk boundary', async () => {
+    const key = generateKey();
+    const plain = rand(FORMAT.CHUNK_BYTES);
+    const sealed = await seal(blobOf(plain), key);
+    expect(await sha256Hex(await open(sealed, key))).toBe(await sha256Hex(plain));
   });
 
   it('rejects a foreign header', async () => {
