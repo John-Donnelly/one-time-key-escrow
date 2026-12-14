@@ -108,7 +108,7 @@ in-memory implementation.
 | `src/escrow.js` | The state machine, the atomic burn, and the serialisation queue. Runtime-agnostic. |
 | `src/master-key.js` | Wraps the escrowed key at rest under a service master key. |
 | `src/worker.js` | A minimal Cloudflare Worker + Durable Object binding the core to HTTP. |
-| `test/` | 32 tests covering the crypto format and every state transition. |
+| `test/` | Tests covering the file format, its tampering and truncation cases, input validation and every state transition. |
 
 ## Wire format
 
