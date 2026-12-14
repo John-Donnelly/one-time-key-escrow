@@ -53,8 +53,10 @@ bytes with the same key twice produces different ciphertext, and there is a test
 asserting prefixes never repeat across seals.
 
 **Tampering is caught by construction.** The GCM authentication tag *is* the
-integrity check — no separate checksum is trusted to notice a flipped byte or a
-truncated payload. Both cases are tested.
+integrity check, so no separate checksum is trusted to notice a flipped byte.
+Per-chunk tags alone cannot show that the *end* of a file is missing, so every
+sealed file closes with an authenticated final record: a file cut on a chunk
+boundary, reordered, or extended fails to open. Each case is tested.
 
 **Two factors, neither stored.** Opening needs the token from the link and an
 out-of-band PIN. Only their hashes are persisted, so the escrow cannot
