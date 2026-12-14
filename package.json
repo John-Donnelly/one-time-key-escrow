@@ -1,6 +1,6 @@
 {
   "name": "one-time-key-escrow",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "A key that can be claimed exactly once: chunked AES-256-GCM sealing plus a single-threaded escrow that destroys the key in the same write that releases it.",
   "keywords": ["encryption", "aes-gcm", "webcrypto", "cloudflare-workers", "durable-objects", "one-time-secret", "zero-knowledge"],
   "license": "MIT",
