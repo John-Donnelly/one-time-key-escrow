@@ -111,15 +111,19 @@ in-memory implementation.
 ## Wire format
 
 ```
-"OTK1"                     4 bytes, magic
+"OTK2"                     4 bytes, magic
 nonce prefix               8 bytes, random per seal
-repeat until end of file:
+repeat for each non-empty plaintext chunk:
   ct_len                   4 bytes, u32 big-endian
   ciphertext || GCM tag    ct_len bytes
+final record:
+  ct_len                   4 bytes, value 16
+  GCM tag                  16 bytes, authenticated empty plaintext
 ```
 
-Per-chunk IV is `prefix || u32be(index)` — 96 bits, never repeated within a file
-(the counter) or across files (the random prefix and the fresh key).
+Per-record IV is `prefix || u32be(index)` — 96 bits, with a separate counter for the final record. GCM additional authenticated data is the UTF-8 string `OTK2:data` for data records and `OTK2:final` for the final record. Opening requires the authenticated final record and exact end of file, including for empty files.
+
+**Compatibility:** OTK2 is a versioned format change. This reader does not silently accept OTK1 files. Retain the previous reader only for explicitly managed legacy recovery with independently verified file integrity, and reseal recovered files before distributing them.
 
 ## Threat model
 
